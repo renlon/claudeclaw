@@ -439,23 +439,20 @@ interface ProjectRoute {
  * Returns null if no prefix is present (backward compatible).
  * Returns an object with error if prefix doesn't match any registered project.
  */
-function routeToProject(message: string): ProjectRoute | { error: string } | null {
-  // Match "project-name: rest of message" (colon + at least one space or end)
-  const prefixMatch = message.match(/^(\S+):\s+(.*)$/s);
+function routeToProject(message: string): ProjectRoute | null {
+  // Match "project-name: rest of message" (colon + at least one space)
+  const prefixMatch = message.match(/^(\S+):\s+(.+)$/s);
   if (!prefixMatch) return null;
 
   const candidateName = prefixMatch[1].toLowerCase();
   const rest = prefixMatch[2];
   const projects = getSettings().projects;
 
-  // No projects registered — treat as normal message
-  if (Object.keys(projects).length === 0) return null;
-
+  // Only route if prefix matches a registered project name.
+  // Unrecognized prefixes fall through as normal messages to avoid false
+  // positives on patterns like "Note: ...", "Question: ...", "http: ...".
   const projectDir = projects[candidateName];
-  if (!projectDir) {
-    const registered = Object.keys(projects).join(", ");
-    return { error: `Unknown project **${candidateName}**. Registered projects: ${registered}` };
-  }
+  if (!projectDir) return null;
 
   return { projectName: candidateName, projectDir, cleanedMessage: rest };
 }
@@ -553,10 +550,6 @@ async function handleMessageCreate(token: string, message: DiscordMessage): Prom
   let effectiveProjectDir: string | undefined;
   let effectiveThreadId: string | undefined;
   const projectRoute = routeToProject(cleanContent);
-  if (projectRoute && "error" in projectRoute) {
-    await sendMessage(config.token, channelId, projectRoute.error);
-    return;
-  }
   if (projectRoute) {
     cleanContent = projectRoute.cleanedMessage;
     effectiveProjectDir = projectRoute.projectDir;

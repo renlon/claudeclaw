@@ -411,10 +411,11 @@ async function execClaude(name: string, prompt: string, threadId?: string, skipP
   ];
   if (promptContent) appendParts.push(promptContent);
 
-  // Load the project's CLAUDE.md if it exists
-  if (existsSync(PROJECT_CLAUDE_MD)) {
+  // Load the project's CLAUDE.md from the effective directory (supports per-project routing)
+  const effectiveClaudeMd = join(effectiveDir, "CLAUDE.md");
+  if (existsSync(effectiveClaudeMd)) {
     try {
-      const claudeMd = await Bun.file(PROJECT_CLAUDE_MD).text();
+      const claudeMd = await Bun.file(effectiveClaudeMd).text();
       if (claudeMd.trim()) appendParts.push(claudeMd.trim());
     } catch (e) {
       console.error(`[${new Date().toLocaleTimeString()}] Failed to read project CLAUDE.md:`, e);
