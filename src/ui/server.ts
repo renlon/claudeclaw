@@ -1,3 +1,4 @@
+import { randomBytes } from "crypto";
 import { htmlPage } from "./page/html";
 import { clampInt, json } from "./http";
 import type { StartWebUiOptions, WebServerHandle } from "./types";
@@ -5,8 +6,131 @@ import { buildState, buildTechnicalInfo, sanitizeSettings } from "./services/sta
 import { readHeartbeatSettings, updateHeartbeatSettings } from "./services/settings";
 import { createQuickJob, deleteJob } from "./services/jobs";
 import { readLogs } from "./services/logs";
+import { getOrCreateWebToken } from "../keychain";
 
+/* ------------------------------------------------------------------ */
+/*  Session store: session-token -> expiry (epoch ms)                  */
+/* ------------------------------------------------------------------ */
+const SESSION_MAX_AGE = 86_400; // 24 h in seconds
+const sessions = new Map<string, number>();
+
+function createSession(): string {
+  const token = randomBytes(32).toString("hex"); // 64-char hex
+  sessions.set(token, Date.now() + SESSION_MAX_AGE * 1000);
+  return token;
+}
+
+function isValidSession(token: string): boolean {
+  const expiry = sessions.get(token);
+  if (!expiry) return false;
+  if (Date.now() > expiry) {
+    sessions.delete(token);
+    return false;
+  }
+  return true;
+}
+
+/* ------------------------------------------------------------------ */
+/*  Auth helpers                                                        */
+/* ------------------------------------------------------------------ */
+function isAuthenticated(req: Request): boolean {
+  // 1. Bearer token in Authorization header (API clients)
+  const authHeader = req.headers.get("Authorization") ?? "";
+  if (authHeader.startsWith("Bearer ")) {
+    const bearer = authHeader.slice("Bearer ".length).trim();
+    if (bearer === getOrCreateWebToken()) return true;
+  }
+
+  // 2. Session cookie (browser)
+  const cookie = req.headers.get("Cookie") ?? "";
+  const match = cookie.match(/(?:^|;\s*)claudeclaw_session=([a-f0-9]{64})/);
+  if (match && isValidSession(match[1])) return true;
+
+  return false;
+}
+
+function wantsJson(req: Request): boolean {
+  const accept = req.headers.get("Accept") ?? "";
+  return accept.includes("application/json");
+}
+
+/* ------------------------------------------------------------------ */
+/*  Security headers for HTML responses                                */
+/* ------------------------------------------------------------------ */
+const SECURITY_HEADERS: Record<string, string> = {
+  "Content-Security-Policy":
+    "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'",
+  "X-Content-Type-Options": "nosniff",
+  "X-Frame-Options": "DENY",
+  "Referrer-Policy": "strict-origin-when-cross-origin",
+};
+
+function htmlResponse(body: string, status = 200, extraHeaders: Record<string, string> = {}): Response {
+  return new Response(body, {
+    status,
+    headers: {
+      "Content-Type": "text/html; charset=utf-8",
+      ...SECURITY_HEADERS,
+      ...extraHeaders,
+    },
+  });
+}
+
+/* ------------------------------------------------------------------ */
+/*  Login page HTML                                                     */
+/* ------------------------------------------------------------------ */
+function loginPage(error?: string): string {
+  const errorBlock = error
+    ? `<p style="color:#e74c3c;margin-bottom:1em">${escapeHtml(error)}</p>`
+    : "";
+  return `<!DOCTYPE html>
+<html lang="en"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>ClaudeClaw — Login</title>
+<style>
+  *{box-sizing:border-box;margin:0;padding:0}
+  body{font-family:system-ui,sans-serif;background:#0f0f0f;color:#e0e0e0;display:flex;align-items:center;justify-content:center;min-height:100vh}
+  .card{background:#1a1a1a;border:1px solid #333;border-radius:12px;padding:2.5rem;width:100%;max-width:400px}
+  h1{font-size:1.4rem;margin-bottom:1.5rem;text-align:center}
+  label{display:block;font-size:.85rem;margin-bottom:.4rem;color:#aaa}
+  input[type="password"]{width:100%;padding:.65rem .8rem;border:1px solid #444;border-radius:6px;background:#111;color:#e0e0e0;font-size:.95rem;margin-bottom:1.2rem}
+  input:focus{outline:none;border-color:#6c63ff}
+  button{width:100%;padding:.7rem;border:none;border-radius:6px;background:#6c63ff;color:#fff;font-size:1rem;cursor:pointer}
+  button:hover{background:#5a52e0}
+  .hint{margin-top:1.2rem;font-size:.78rem;color:#666;text-align:center}
+</style>
+</head><body>
+<div class="card">
+  <h1>ClaudeClaw Dashboard</h1>
+  ${errorBlock}
+  <form method="POST" action="/login">
+    <label for="token">API Token</label>
+    <input type="password" id="token" name="token" placeholder="Paste your web token" autocomplete="off" required>
+    <button type="submit">Sign in</button>
+  </form>
+  <p class="hint">The token is printed on the console when ClaudeClaw starts.</p>
+</div>
+</body></html>`;
+}
+
+function escapeHtml(s: string): string {
+  return s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+}
+
+/* ------------------------------------------------------------------ */
+/*  Server                                                              */
+/* ------------------------------------------------------------------ */
 export function startWebUi(opts: StartWebUiOptions): WebServerHandle {
+  const webToken = getOrCreateWebToken();
+
+  // Warn if bound to a non-loopback address
+  if (opts.host !== "127.0.0.1" && opts.host !== "localhost" && opts.host !== "::1") {
+    console.warn(
+      `⚠  Web dashboard bound to ${opts.host} — this exposes the dashboard beyond localhost. ` +
+        "Consider binding to 127.0.0.1 for security."
+    );
+  }
+
   const server = Bun.serve({
     hostname: opts.host,
     port: opts.port,
@@ -14,14 +138,55 @@ export function startWebUi(opts: StartWebUiOptions): WebServerHandle {
     fetch: async (req) => {
       const url = new URL(req.url);
 
-      if (url.pathname === "/" || url.pathname === "/index.html") {
-        return new Response(htmlPage(), {
-          headers: { "Content-Type": "text/html; charset=utf-8" },
+      /* ---------- Unauthenticated routes ---------- */
+
+      // Health check — always public
+      if (url.pathname === "/api/health") {
+        return json({ ok: true, now: Date.now() });
+      }
+
+      // Login page
+      if (url.pathname === "/login" && req.method === "GET") {
+        return htmlResponse(loginPage());
+      }
+
+      // Login form submission
+      if (url.pathname === "/login" && req.method === "POST") {
+        try {
+          const formData = await req.formData();
+          const submitted = String(formData.get("token") ?? "").trim();
+          if (submitted === webToken) {
+            const session = createSession();
+            return new Response(null, {
+              status: 302,
+              headers: {
+                Location: "/",
+                "Set-Cookie": `claudeclaw_session=${session}; HttpOnly; SameSite=Strict; Path=/; Max-Age=${SESSION_MAX_AGE}`,
+              },
+            });
+          }
+          return htmlResponse(loginPage("Invalid token. Please try again."), 401);
+        } catch {
+          return htmlResponse(loginPage("Bad request."), 400);
+        }
+      }
+
+      /* ---------- Auth gate ---------- */
+
+      if (!isAuthenticated(req)) {
+        if (wantsJson(req) || url.pathname.startsWith("/api/")) {
+          return json({ ok: false, error: "unauthorized" }, 401);
+        }
+        return new Response(null, {
+          status: 302,
+          headers: { Location: "/login" },
         });
       }
 
-      if (url.pathname === "/api/health") {
-        return json({ ok: true, now: Date.now() });
+      /* ---------- Authenticated routes (unchanged logic) ---------- */
+
+      if (url.pathname === "/" || url.pathname === "/index.html") {
+        return htmlResponse(htmlPage());
       }
 
       if (url.pathname === "/api/state") {
@@ -194,6 +359,9 @@ export function startWebUi(opts: StartWebUiOptions): WebServerHandle {
       return new Response("Not found", { status: 404 });
     },
   });
+
+  // Print the web token on startup so the user can authenticate
+  console.log(`🔑 Web dashboard token: ${webToken}`);
 
   return {
     stop: () => server.stop(),
