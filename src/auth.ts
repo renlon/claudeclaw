@@ -7,7 +7,7 @@ export interface AuthResult {
   role: UserRole;
 }
 
-const DENIED: AuthResult = { authorized: false, userId: "", name: "", role: "viewer" };
+const DENIED: AuthResult = Object.freeze({ authorized: false, userId: "", name: "", role: "viewer" as const });
 
 /**
  * Check if a Discord user ID is authorized and return their role.
