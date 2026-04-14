@@ -306,21 +306,23 @@ Rules:
 - Return ONLY valid JSON or the word null. No explanation.`;
 
   try {
-    const { execSync } = await import("node:child_process");
     const input = `${systemPrompt}\n\n---\nUser message: ${text}`;
-    const result = execSync(
-      `claude --model claude-sonnet-4-20250514 --print --output-format text`,
+    const proc = Bun.spawn(
+      ["claude", "--model", "claude-sonnet-4-20250514", "--print", "--output-format", "text"],
       {
-        input,
-        encoding: "utf-8",
-        timeout: 15000,
+        stdin: new TextEncoder().encode(input),
+        stdout: "pipe",
+        stderr: "pipe",
         env: { ...process.env, HOME: homedir() },
       },
-    ).trim();
+    );
 
-    if (!result || result === "null") return null;
-    // Extract JSON from response (in case there's extra text)
-    const jsonMatch = result.match(/\{[\s\S]*\}/);
+    const result = await new Response(proc.stdout).text();
+    await proc.exited;
+
+    const trimmed = result.trim();
+    if (!trimmed || trimmed === "null") return null;
+    const jsonMatch = trimmed.match(/\{[\s\S]*\}/);
     if (!jsonMatch) return null;
     return JSON.parse(jsonMatch[0]) as ThreadIntent;
   } catch (err) {

@@ -61,6 +61,7 @@ const DEFAULT_SETTINGS: Settings = {
   security: { level: "moderate", allowedTools: [], disallowedTools: [] },
   web: { enabled: false, host: "127.0.0.1", port: 4632 },
   stt: { baseUrl: "", model: "" },
+  projects: {},
 };
 
 export interface HeartbeatExcludeWindow {
@@ -121,6 +122,7 @@ export interface Settings {
   security: SecurityConfig;
   web: WebConfig;
   stt: SttConfig;
+  projects: Record<string, string>;
 }
 
 export interface AgenticMode {
@@ -240,6 +242,17 @@ function parseDiscordUsers(raw: unknown): Record<string, DiscordUserConfig> {
   return result;
 }
 
+function parseProjects(raw: unknown): Record<string, string> {
+  if (!raw || typeof raw !== "object") return {};
+  const result: Record<string, string> = {};
+  for (const [name, path] of Object.entries(raw as Record<string, unknown>)) {
+    if (typeof path === "string" && path.trim()) {
+      result[name.toLowerCase().trim()] = path.trim();
+    }
+  }
+  return result;
+}
+
 function parseSettings(raw: Record<string, any>): Settings {
   const rawLevel = raw.security?.level;
   const level: SecurityLevel =
@@ -298,6 +311,7 @@ function parseSettings(raw: Record<string, any>): Settings {
       baseUrl: typeof raw.stt?.baseUrl === "string" ? raw.stt.baseUrl.trim() : "",
       model: typeof raw.stt?.model === "string" ? raw.stt.model.trim() : "",
     },
+    projects: parseProjects(raw.projects),
   };
 }
 
