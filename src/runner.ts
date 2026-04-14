@@ -224,8 +224,11 @@ export async function ensureProjectClaudeMd(): Promise<void> {
   }
 }
 
-function buildSecurityArgs(security: SecurityConfig): string[] {
-  const args: string[] = ["--dangerously-skip-permissions"];
+function buildSecurityArgs(security: SecurityConfig, skipPermissions: boolean): string[] {
+  const args: string[] = [];
+  if (skipPermissions) {
+    args.push("--dangerously-skip-permissions");
+  }
 
   switch (security.level) {
     case "locked":
@@ -324,7 +327,7 @@ export async function compactCurrentSession(): Promise<{ success: boolean; messa
   if (!existing) return { success: false, message: "No active session to compact." };
 
   const settings = getSettings();
-  const securityArgs = buildSecurityArgs(settings.security);
+  const securityArgs = buildSecurityArgs(settings.security, true);
   const { CLAUDECODE: _, ...cleanEnv } = process.env;
   const baseEnv = { ...cleanEnv } as Record<string, string>;
   const timeoutMs = (settings as any).sessionTimeoutMs || CLAUDE_TIMEOUT_MS;
@@ -343,7 +346,7 @@ export async function compactCurrentSession(): Promise<{ success: boolean; messa
     : { success: false, message: `❌ Compact failed (${existing.sessionId.slice(0, 8)})` };
 }
 
-async function execClaude(name: string, prompt: string, threadId?: string): Promise<RunResult> {
+async function execClaude(name: string, prompt: string, threadId?: string, skipPermissions = true): Promise<RunResult> {
   await mkdir(LOGS_DIR, { recursive: true });
 
   const existing = threadId
@@ -377,7 +380,7 @@ async function execClaude(name: string, prompt: string, threadId?: string): Prom
     model: fallback?.model ?? "",
     api: fallback?.api ?? "",
   };
-  const securityArgs = buildSecurityArgs(security);
+  const securityArgs = buildSecurityArgs(security, skipPermissions);
   const timeoutMs = (settings as any).sessionTimeoutMs || CLAUDE_TIMEOUT_MS;
 
   console.log(
@@ -541,8 +544,8 @@ async function execClaude(name: string, prompt: string, threadId?: string): Prom
   return result;
 }
 
-export async function run(name: string, prompt: string, threadId?: string): Promise<RunResult> {
-  return enqueue(() => execClaude(name, prompt, threadId), threadId);
+export async function run(name: string, prompt: string, threadId?: string, skipPermissions = true): Promise<RunResult> {
+  return enqueue(() => execClaude(name, prompt, threadId, skipPermissions), threadId);
 }
 
 async function streamClaude(
@@ -555,7 +558,7 @@ async function streamClaude(
 
   const existing = await getSession();
   const { security, model, api } = getSettings();
-  const securityArgs = buildSecurityArgs(security);
+  const securityArgs = buildSecurityArgs(security, true);
 
   // stream-json gives us events as they happen — text before tool calls,
   // so we can unblock the UI as soon as Claude acknowledges, not after sub-agents finish.
@@ -687,8 +690,8 @@ function prefixUserMessageWithClock(prompt: string): string {
   }
 }
 
-export async function runUserMessage(name: string, prompt: string, threadId?: string): Promise<RunResult> {
-  return run(name, prefixUserMessageWithClock(prompt), threadId);
+export async function runUserMessage(name: string, prompt: string, threadId?: string, skipPermissions = true): Promise<RunResult> {
+  return run(name, prefixUserMessageWithClock(prompt), threadId, skipPermissions);
 }
 
 /**
