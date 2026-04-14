@@ -12,6 +12,7 @@ import { getSettings, type ModelConfig, type SecurityConfig } from "./config";
 import { buildClockPromptPrefix } from "./timezone";
 import { selectModel } from "./model-router";
 import { buildScopePrompt } from "./pathguard";
+import { getCredential } from "./keychain";
 
 const LOGS_DIR = join(process.cwd(), ".claude/claudeclaw/logs");
 // Resolve prompts relative to the claudeclaw installation, not the project dir
@@ -107,7 +108,8 @@ function buildChildEnv(baseEnv: Record<string, string>, model: string, api: stri
   const childEnv: Record<string, string> = { ...baseEnv };
   const normalizedModel = model.trim().toLowerCase();
 
-  if (api.trim()) childEnv.ANTHROPIC_AUTH_TOKEN = api.trim();
+  const effectiveApi = api.trim() || getCredential("CLAUDECLAW_API_KEY", "api-key");
+  if (effectiveApi) childEnv.ANTHROPIC_AUTH_TOKEN = effectiveApi;
 
   if (normalizedModel === "glm") {
     childEnv.ANTHROPIC_BASE_URL = "https://api.z.ai/api/anthropic";

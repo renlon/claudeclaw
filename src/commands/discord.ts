@@ -1,6 +1,7 @@
 import { ensureProjectClaudeMd, run, runUserMessage, compactCurrentSession } from "../runner";
 import { getSettings, loadSettings } from "../config";
 import { authorizeDiscordUser, canSkipPermissions } from "../auth";
+import { getCredential } from "../keychain";
 import { resetSession, peekSession } from "../sessions";
 import { listThreadSessions, removeThreadSession, peekThreadSession } from "../sessionManager";
 import { readFile } from "node:fs/promises";
@@ -1180,6 +1181,11 @@ process.on("SIGINT", () => {
 export function startGateway(debug = false): void {
   discordDebug = debug;
   const config = getSettings().discord;
+  const token = getCredential("CLAUDECLAW_DISCORD_TOKEN", "discord-token") || config.token;
+  if (!token) {
+    console.error("Discord token not configured. Run: claudeclaw config set-token discord <token>");
+    return;
+  }
   if (ws) stopGateway();
   running = true;
   console.log("Discord bot started (gateway)");
@@ -1191,7 +1197,7 @@ export function startGateway(debug = false): void {
 
   (async () => {
     await ensureProjectClaudeMd();
-    connectGateway(config.token);
+    connectGateway(token);
   })().catch((err) => {
     console.error(`[Discord] Fatal: ${err}`);
   });
@@ -1202,9 +1208,10 @@ export async function discord() {
   await loadSettings();
   await ensureProjectClaudeMd();
   const config = getSettings().discord;
+  const token = getCredential("CLAUDECLAW_DISCORD_TOKEN", "discord-token") || config.token;
 
-  if (!config.token) {
-    console.error("Discord token not configured. Set discord.token in .claude/claudeclaw/settings.json");
+  if (!token) {
+    console.error("Discord token not configured. Run: claudeclaw config set-token discord <token>");
     process.exit(1);
   }
 
