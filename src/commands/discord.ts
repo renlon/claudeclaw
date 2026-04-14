@@ -1,6 +1,6 @@
 import { ensureProjectClaudeMd, run, runUserMessage, compactCurrentSession } from "../runner";
 import { getSettings, loadSettings } from "../config";
-import { authorizeDiscordUser, canSkipPermissions } from "../auth";
+import { authorizeDiscordUser, canSkipPermissions, canBindProject } from "../auth";
 import { getCredential } from "../keychain";
 import { resetSession, peekSession } from "../sessions";
 import { listThreadSessions, removeThreadSession, peekThreadSession } from "../sessionManager";
@@ -425,6 +425,41 @@ async function respondToInteraction(
   );
 }
 
+// --- Project-prefix routing ---
+
+interface ProjectRoute {
+  projectName: string;
+  projectDir: string;
+  cleanedMessage: string;
+}
+
+/**
+ * Parse a "project-name: message" prefix from the user's message and resolve
+ * it against the projects registry in settings.
+ * Returns null if no prefix is present (backward compatible).
+ * Returns an object with error if prefix doesn't match any registered project.
+ */
+function routeToProject(message: string): ProjectRoute | { error: string } | null {
+  // Match "project-name: rest of message" (colon + at least one space or end)
+  const prefixMatch = message.match(/^(\S+):\s+(.*)$/s);
+  if (!prefixMatch) return null;
+
+  const candidateName = prefixMatch[1].toLowerCase();
+  const rest = prefixMatch[2];
+  const projects = getSettings().projects;
+
+  // No projects registered — treat as normal message
+  if (Object.keys(projects).length === 0) return null;
+
+  const projectDir = projects[candidateName];
+  if (!projectDir) {
+    const registered = Object.keys(projects).join(", ");
+    return { error: `Unknown project **${candidateName}**. Registered projects: ${registered}` };
+  }
+
+  return { projectName: candidateName, projectDir, cleanedMessage: rest };
+}
+
 // --- Message handler ---
 
 async function handleMessageCreate(token: string, message: DiscordMessage): Promise<void> {
@@ -489,6 +524,48 @@ async function handleMessageCreate(token: string, message: DiscordMessage): Prom
   let cleanContent = content;
   if (botUserId) {
     cleanContent = cleanContent.replace(new RegExp(`<@!?${botUserId}>`, "g"), "").trim();
+  }
+
+  // --- !project command: register a project directory (admin only) ---
+  const projectCmdMatch = cleanContent.match(/^!project\s+(\S+)\s+(.+)$/);
+  if (projectCmdMatch) {
+    const pName = projectCmdMatch[1].toLowerCase().trim();
+    const pPath = projectCmdMatch[2].trim();
+    const projects = getSettings().projects;
+    const isRegistered = pName in projects;
+    if (!canBindProject(auth.role, isRegistered)) {
+      await sendMessage(config.token, channelId, "You need **admin** role to bind new projects (operators can only re-bind existing ones).");
+      return;
+    }
+    if (!existsSync(pPath)) {
+      await sendMessage(config.token, channelId, `Path does not exist: \`${pPath}\``);
+      return;
+    }
+    await sendMessage(
+      config.token,
+      channelId,
+      `Project **${pName}** → \`${pPath}\`\nAdd to \`settings.json\`:\n\`\`\`json\n"projects": {\n  "${pName}": "${pPath}"\n}\n\`\`\``,
+    );
+    return;
+  }
+
+  // --- Project-prefix routing ---
+  let effectiveProjectDir: string | undefined;
+  let effectiveThreadId: string | undefined;
+  const projectRoute = routeToProject(cleanContent);
+  if (projectRoute && "error" in projectRoute) {
+    await sendMessage(config.token, channelId, projectRoute.error);
+    return;
+  }
+  if (projectRoute) {
+    cleanContent = projectRoute.cleanedMessage;
+    effectiveProjectDir = projectRoute.projectDir;
+    // Use "project:<name>" as virtual thread ID for session isolation
+    effectiveThreadId = `project:${projectRoute.projectName}`;
+    debugLog(`Project routed: ${projectRoute.projectName} → ${projectRoute.projectDir}`);
+  } else {
+    // Existing thread/global routing (backward compatible)
+    effectiveThreadId = knownThreads.has(channelId) ? channelId : undefined;
   }
 
   const label = message.author.username;
@@ -641,9 +718,8 @@ async function handleMessageCreate(token: string, message: DiscordMessage): Prom
     }
 
     const prefixedPrompt = promptParts.join("\n");
-    // Use thread-specific session if message is in a known thread
-    const threadId = knownThreads.has(channelId) ? channelId : undefined;
-    const result = await runUserMessage("discord", prefixedPrompt, threadId, canSkipPermissions(auth.role));
+    // Use project-routed or thread-specific session
+    const result = await runUserMessage("discord", prefixedPrompt, effectiveThreadId, canSkipPermissions(auth.role), effectiveProjectDir);
 
     if (result.exitCode !== 0) {
       await sendMessage(config.token, channelId, `Error (exit ${result.exitCode}): ${result.stderr || result.stdout || "Unknown error"}`);

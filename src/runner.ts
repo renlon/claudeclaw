@@ -127,7 +127,8 @@ async function runClaudeOnce(
   model: string,
   api: string,
   baseEnv: Record<string, string>,
-  timeoutMs: number = CLAUDE_TIMEOUT_MS
+  timeoutMs: number = CLAUDE_TIMEOUT_MS,
+  cwd?: string,
 ): Promise<{ rawStdout: string; stderr: string; exitCode: number }> {
   const args = [...baseArgs];
   const normalizedModel = model.trim().toLowerCase();
@@ -137,6 +138,7 @@ async function runClaudeOnce(
     stdout: "pipe",
     stderr: "pipe",
     env: buildChildEnv(baseEnv, model, api),
+    ...(cwd ? { cwd } : {}),
   });
 
   const timeoutPromise = new Promise<never>((_, reject) => {
@@ -299,7 +301,8 @@ export async function runCompact(
   api: string,
   baseEnv: Record<string, string>,
   securityArgs: string[],
-  timeoutMs: number
+  timeoutMs: number,
+  cwd?: string,
 ): Promise<boolean> {
   const compactArgs = [
     "claude", "-p", "/compact",
@@ -308,7 +311,7 @@ export async function runCompact(
     ...securityArgs,
   ];
   console.log(`[${new Date().toLocaleTimeString()}] Running /compact on session ${sessionId.slice(0, 8)}...`);
-  const result = await runClaudeOnce(compactArgs, model, api, baseEnv, timeoutMs);
+  const result = await runClaudeOnce(compactArgs, model, api, baseEnv, timeoutMs, cwd);
   const success = result.exitCode === 0;
   console.log(`[${new Date().toLocaleTimeString()}] Compact ${success ? "succeeded" : `failed (exit ${result.exitCode})`}`);
   return success;
@@ -342,13 +345,20 @@ export async function compactCurrentSession(): Promise<{ success: boolean; messa
     : { success: false, message: `❌ Compact failed (${existing.sessionId.slice(0, 8)})` };
 }
 
-async function execClaude(name: string, prompt: string, threadId?: string, skipPermissions = true): Promise<RunResult> {
+async function execClaude(name: string, prompt: string, threadId?: string, skipPermissions = true, projectDir?: string): Promise<RunResult> {
   await mkdir(LOGS_DIR, { recursive: true });
 
   const existing = threadId
     ? await getThreadSession(threadId)
     : await getSession();
   const isNew = !existing;
+
+  // Determine effective working directory: explicit param > session's stored dir > process.cwd()
+  const effectiveDir = projectDir || (existing && "projectDir" in existing ? (existing as any).projectDir : undefined) || process.cwd();
+  // Extract project name for session creation (from projectDir mapping or undefined)
+  const effectiveProjectName = projectDir
+    ? Object.entries(getSettings().projects).find(([, dir]) => dir === projectDir)?.[0]
+    : undefined;
   const timestamp = new Date().toISOString().replace(/[:.]/g, "-");
   const logFile = join(LOGS_DIR, `${name}-${timestamp}.log`);
 
@@ -411,7 +421,7 @@ async function execClaude(name: string, prompt: string, threadId?: string, skipP
     }
   }
 
-  if (security.level !== "unrestricted") appendParts.push(buildScopePrompt(PROJECT_DIR));
+  if (security.level !== "unrestricted") appendParts.push(buildScopePrompt(effectiveDir));
   if (appendParts.length > 0) {
     args.push("--append-system-prompt", appendParts.join("\n\n"));
   }
@@ -420,7 +430,7 @@ async function execClaude(name: string, prompt: string, threadId?: string, skipP
   const { CLAUDECODE: _, ...cleanEnv } = process.env;
   const baseEnv = { ...cleanEnv } as Record<string, string>;
 
-  let exec = await runClaudeOnce(args, primaryConfig.model, primaryConfig.api, baseEnv, timeoutMs);
+  let exec = await runClaudeOnce(args, primaryConfig.model, primaryConfig.api, baseEnv, timeoutMs, effectiveDir);
   const primaryRateLimit = extractRateLimitMessage(exec.rawStdout, exec.stderr);
   let usedFallback = false;
 
@@ -428,7 +438,7 @@ async function execClaude(name: string, prompt: string, threadId?: string, skipP
     console.warn(
       `[${new Date().toLocaleTimeString()}] Claude limit reached; retrying with fallback${fallbackConfig.model ? ` (${fallbackConfig.model})` : ""}...`
     );
-    exec = await runClaudeOnce(args, fallbackConfig.model, fallbackConfig.api, baseEnv, timeoutMs);
+    exec = await runClaudeOnce(args, fallbackConfig.model, fallbackConfig.api, baseEnv, timeoutMs, effectiveDir);
     usedFallback = true;
   }
 
@@ -451,8 +461,8 @@ async function execClaude(name: string, prompt: string, threadId?: string, skipP
       stdout = json.result ?? "";
       // Save the real session ID from Claude Code
       if (threadId) {
-        await createThreadSession(threadId, sessionId);
-        console.log(`[${new Date().toLocaleTimeString()}] Thread session created: ${sessionId} (thread ${threadId.slice(0, 8)})`);
+        await createThreadSession(threadId, sessionId, effectiveProjectName, effectiveDir !== process.cwd() ? effectiveDir : undefined);
+        console.log(`[${new Date().toLocaleTimeString()}] Thread session created: ${sessionId} (thread ${threadId.slice(0, 8)}${effectiveProjectName ? `, project: ${effectiveProjectName}` : ""})`);
       } else {
         await createSession(sessionId);
         console.log(`[${new Date().toLocaleTimeString()}] Session created: ${sessionId}`);
@@ -494,13 +504,14 @@ async function execClaude(name: string, prompt: string, threadId?: string, skipP
       primaryConfig.api,
       baseEnv,
       securityArgs,
-      timeoutMs
+      timeoutMs,
+      effectiveDir,
     );
     emitCompactEvent({ type: "auto-compact-done", success: compactOk });
 
     if (compactOk) {
       console.log(`[${new Date().toLocaleTimeString()}] Retrying ${name} after compact...`);
-      const retryExec = await runClaudeOnce(args, primaryConfig.model, primaryConfig.api, baseEnv, timeoutMs);
+      const retryExec = await runClaudeOnce(args, primaryConfig.model, primaryConfig.api, baseEnv, timeoutMs, effectiveDir);
       const retryResult: RunResult = {
         stdout: retryExec.rawStdout,
         stderr: retryExec.stderr,
@@ -540,8 +551,8 @@ async function execClaude(name: string, prompt: string, threadId?: string, skipP
   return result;
 }
 
-export async function run(name: string, prompt: string, threadId?: string, skipPermissions = true): Promise<RunResult> {
-  return enqueue(() => execClaude(name, prompt, threadId, skipPermissions), threadId);
+export async function run(name: string, prompt: string, threadId?: string, skipPermissions = true, projectDir?: string): Promise<RunResult> {
+  return enqueue(() => execClaude(name, prompt, threadId, skipPermissions, projectDir), threadId);
 }
 
 async function streamClaude(
@@ -686,8 +697,8 @@ function prefixUserMessageWithClock(prompt: string): string {
   }
 }
 
-export async function runUserMessage(name: string, prompt: string, threadId?: string, skipPermissions = true): Promise<RunResult> {
-  return run(name, prefixUserMessageWithClock(prompt), threadId, skipPermissions);
+export async function runUserMessage(name: string, prompt: string, threadId?: string, skipPermissions = true, projectDir?: string): Promise<RunResult> {
+  return run(name, prefixUserMessageWithClock(prompt), threadId, skipPermissions, projectDir);
 }
 
 /**

@@ -6,6 +6,8 @@ const SESSIONS_FILE = join(HEARTBEAT_DIR, "sessions.json");
 export interface ThreadSession {
   sessionId: string;
   threadId: string;
+  projectName?: string;
+  projectDir?: string;
   createdAt: string;
   lastUsedAt: string;
   turnCount: number;
@@ -37,7 +39,7 @@ async function saveSessions(data: SessionsData): Promise<void> {
 /** Get session for a thread. Returns null if no session exists yet. */
 export async function getThreadSession(
   threadId: string,
-): Promise<{ sessionId: string; turnCount: number; compactWarned: boolean } | null> {
+): Promise<{ sessionId: string; turnCount: number; compactWarned: boolean; projectDir: string } | null> {
   const data = await loadSessions();
   const session = data.threads[threadId];
   if (!session) return null;
@@ -52,15 +54,23 @@ export async function getThreadSession(
     sessionId: session.sessionId,
     turnCount: session.turnCount,
     compactWarned: session.compactWarned,
+    projectDir: session.projectDir || process.cwd(),
   };
 }
 
 /** Create a new thread session after Claude outputs a session_id. */
-export async function createThreadSession(threadId: string, sessionId: string): Promise<void> {
+export async function createThreadSession(
+  threadId: string,
+  sessionId: string,
+  projectName?: string,
+  projectDir?: string,
+): Promise<void> {
   const data = await loadSessions();
   data.threads[threadId] = {
     sessionId,
     threadId,
+    ...(projectName ? { projectName } : {}),
+    ...(projectDir ? { projectDir } : {}),
     createdAt: new Date().toISOString(),
     lastUsedAt: new Date().toISOString(),
     turnCount: 0,
