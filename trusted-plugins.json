@@ -1,0 +1,36 @@
+{
+  "version": 1,
+  "reviewed": "2026-04-13",
+  "plugins": [
+    {
+      "name": "dev-browser",
+      "repo": "https://github.com/SawyerHood/dev-browser",
+      "sha": "9c85e469e213badb5c5ff96987553e6ff05df9f4",
+      "verdict": "SAFE"
+    },
+    {
+      "name": "claude-mem",
+      "repo": "https://github.com/thedotmack/claude-mem",
+      "sha": "cde4faae2f33f92d2092ca87537b17b837fdcfb7",
+      "verdict": "SAFE"
+    },
+    {
+      "name": "superpowers-marketplace",
+      "repo": "https://github.com/obra/superpowers-marketplace",
+      "sha": "a27888aea33f43554fc541c0fa6318b59e7cc971",
+      "verdict": "SAFE"
+    }
+  ],
+  "officialPlugins": [
+    "ralph-loop",
+    "hookify",
+    "code-review",
+    "pr-review-toolkit",
+    "commit-commands",
+    "plugin-dev"
+  ],
+  "officialRepo": {
+    "url": "https://github.com/anthropics/claude-plugins-official",
+    "sha": "3ffb4b4ca81f0da4ac92062bf93d7a2702abcd5a"
+  }
+}

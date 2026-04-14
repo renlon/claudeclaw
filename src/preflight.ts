@@ -18,27 +18,21 @@ import { join, dirname } from "path";
 import { homedir, tmpdir } from "os";
 import { fileURLToPath } from "url";
 
-// ── Plugin repos to install (one plugin per repo) ───────────────────
-const PLUGINS = [
-  "https://github.com/SawyerHood/dev-browser",
-  "https://github.com/thedotmack/claude-mem",
-  "https://github.com/obra/superpowers-marketplace",
-  // Add more repos here:
-  // "https://github.com/user/repo",
-];
+// ── Plugin manifest (loaded from trusted-plugins.json) ──────────────
 
-// ── Cherry-pick from anthropics/claude-plugins-official ─────────────
-const OFFICIAL_PLUGINS = [
-  "ralph-loop",
-  "hookify",
-  "code-review",
-  "pr-review-toolkit",
-  "commit-commands",
-  "plugin-dev",
-  // Add more plugin names here (must match names in marketplace.json):
-  // "typescript-lsp",
-  // "playwright",
-];
+interface TrustedManifest {
+  version: number;
+  reviewed: string;
+  plugins: Array<{ name: string; repo: string; sha: string }>;
+  officialPlugins: string[];
+  officialRepo: { url: string; sha: string };
+}
+
+function loadTrustedManifest(): TrustedManifest | null {
+  const manifestPath = join(fileURLToPath(new URL(".", import.meta.url)), "..", "trusted-plugins.json");
+  if (!existsSync(manifestPath)) return null;
+  return JSON.parse(readFileSync(manifestPath, "utf-8"));
+}
 
 // ── Config ──────────────────────────────────────────────────────────
 const OFFICIAL_REPO = "https://github.com/anthropics/claude-plugins-official";
@@ -416,26 +410,61 @@ export function preflight(projectPath: string): void {
   mkdirSync(join(PLUGINS_DIR, "cache"), { recursive: true });
   startWhisperWarmupInBackground();
 
-  let installed = 0;
-  let skipped = 0;
+  // Load trusted plugins manifest
+  const manifest = loadTrustedManifest();
+  if (!manifest) {
+    console.log("preflight: no trusted-plugins.json found, skipping plugin install");
+    return;
+  }
 
-  // Standalone repos
-  for (const repoUrl of PLUGINS) {
-    try {
-      const result = installRepoPlugin(repoUrl, projectPath, pkgMgr);
-      if (result === "installed" || result === "enabled") installed++;
-      else skipped++;
-    } catch (err: any) {
-      console.error(`  error: ${repoUrl} — ${err.message}`);
+  // Check which plugins need installation
+  const needed: string[] = [];
+  for (const p of manifest.plugins) {
+    const pluginKey = `${p.name}@${p.name}`;
+    if (!isCached(pluginKey) || !isEnabledInProject(pluginKey, projectPath)) {
+      needed.push(p.name);
+    }
+  }
+  for (const name of manifest.officialPlugins) {
+    const pluginKey = `${name}@claude-plugins-official`;
+    if (!isCached(pluginKey) || !isEnabledInProject(pluginKey, projectPath)) {
+      needed.push(name);
     }
   }
 
-  // Official monorepo (cherry-picked)
-  const official = installOfficialPlugins(OFFICIAL_PLUGINS, projectPath, pkgMgr);
-  installed += official.installed;
-  skipped += official.skipped;
+  if (needed.length === 0) {
+    console.log("preflight: all plugins up to date");
+    return;
+  }
 
-  console.log(`preflight: ${installed} installed, ${skipped} skipped`);
+  // Show what will be installed and give user time to abort
+  console.log(`\npreflight: ${needed.length} plugin(s) to install:`);
+  for (const name of needed) {
+    console.log(`  - ${name}`);
+  }
+  console.log(`\nThese plugins were security-reviewed on ${manifest.reviewed}`);
+  console.log("To skip, press Ctrl+C. Installing in 5 seconds...\n");
+  Bun.sleepSync(5000);
+
+  // Install from manifest
+  let installed = 0;
+  for (const p of manifest.plugins) {
+    if (!needed.includes(p.name)) continue;
+    try {
+      const result = installRepoPlugin(p.repo, projectPath, pkgMgr);
+      if (result !== "skipped") installed++;
+    } catch (err: any) {
+      console.error(`  error: ${p.name} — ${err.message}`);
+    }
+  }
+
+  const officialNeeded = manifest.officialPlugins.filter((n) => needed.includes(n));
+  if (officialNeeded.length > 0) {
+    const official = installOfficialPlugins(officialNeeded, projectPath, pkgMgr);
+    installed += official.installed;
+  }
+
+  console.log(`preflight: ${installed} installed`);
 }
 
 // Allow standalone: bun run src/preflight.ts [project-path]
