@@ -57,7 +57,7 @@ const DEFAULT_SETTINGS: Settings = {
     forwardToTelegram: true,
   },
   telegram: { token: "", allowedUserIds: [] },
-  discord: { token: "", allowedUserIds: [], listenChannels: [] },
+  discord: { token: "", allowedUserIds: [], listenChannels: [], users: {} },
   security: { level: "moderate", allowedTools: [], disallowedTools: [] },
   web: { enabled: false, host: "127.0.0.1", port: 4632 },
   stt: { baseUrl: "", model: "" },
@@ -86,6 +86,14 @@ export interface DiscordConfig {
   token: string;
   allowedUserIds: string[]; // Discord snowflake IDs exceed Number.MAX_SAFE_INTEGER
   listenChannels: string[]; // Channel IDs where bot responds to all messages (no mention needed)
+  users: Record<string, DiscordUserConfig>;
+}
+
+export type UserRole = "admin" | "operator" | "viewer";
+
+export interface DiscordUserConfig {
+  name: string;
+  role: UserRole;
 }
 
 export type SecurityLevel =
@@ -217,6 +225,21 @@ function parseAgenticConfig(raw: any): AgenticConfig {
   };
 }
 
+function parseDiscordUsers(raw: unknown): Record<string, DiscordUserConfig> {
+  if (!raw || typeof raw !== "object") return {};
+  const result: Record<string, DiscordUserConfig> = {};
+  for (const [id, val] of Object.entries(raw as Record<string, unknown>)) {
+    if (!val || typeof val !== "object") continue;
+    const v = val as Record<string, unknown>;
+    const name = typeof v.name === "string" ? v.name : id;
+    const role = (typeof v.role === "string" && ["admin", "operator", "viewer"].includes(v.role))
+      ? v.role as UserRole
+      : "viewer";
+    result[String(id)] = { name, role };
+  }
+  return result;
+}
+
 function parseSettings(raw: Record<string, any>): Settings {
   const rawLevel = raw.security?.level;
   const level: SecurityLevel =
@@ -255,6 +278,7 @@ function parseSettings(raw: Record<string, any>): Settings {
       listenChannels: Array.isArray(raw.discord?.listenChannels)
         ? raw.discord.listenChannels.map(String)
         : [],
+      users: parseDiscordUsers(raw.discord?.users),
     },
     security: {
       level,

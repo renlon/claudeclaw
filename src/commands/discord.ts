@@ -1,5 +1,6 @@
 import { ensureProjectClaudeMd, run, runUserMessage, compactCurrentSession } from "../runner";
 import { getSettings, loadSettings } from "../config";
+import { authorizeDiscordUser, canSkipPermissions, type AuthResult } from "../auth";
 import { resetSession, peekSession } from "../sessions";
 import { listThreadSessions, removeThreadSession, peekThreadSession } from "../sessionManager";
 import { readFile } from "node:fs/promises";
@@ -462,8 +463,9 @@ async function handleMessageCreate(token: string, message: DiscordMessage): Prom
     `Handle message channel=${channelId} from=${userId} reason=${triggerReason} text="${content.slice(0, 80)}"`,
   );
 
-  // Authorization check
-  if (config.allowedUserIds.length > 0 && !config.allowedUserIds.includes(userId)) {
+  // Authorization check (role-based)
+  const auth = authorizeDiscordUser(userId);
+  if (!auth.authorized) {
     if (isDM) {
       await sendMessage(config.token, channelId, "Unauthorized.");
     } else {
